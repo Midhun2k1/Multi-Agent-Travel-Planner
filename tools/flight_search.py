@@ -1,20 +1,14 @@
 """Live flight search using Google Flights data through SerpApi.
 
 Docs: https://serpapi.com/google-flights-api
-The free plan allows 250 searches per month. Each search_live_flights() call uses one,
-except that repeating an identical search within an hour is served free from cache.
 """
 
 from __future__ import annotations
 
-import os
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
-import requests
-
-SERPAPI_URL = "https://serpapi.com/search.json"
-REQUEST_TIMEOUT_SECONDS = 60
+from tools.serpapi_client import LiveSearchError, call_serpapi
 
 # Well-known cities. For any other city, the manager agent supplies the IATA code.
 # A comma-separated value searches several airports at once.
@@ -25,10 +19,6 @@ CITY_TO_IATA = {
     "dubai": "DXB", "singapore": "SIN", "london": "LHR,LGW", "bangkok": "BKK,DMK",
     "tokyo": "HND,NRT", "paris": "CDG,ORY", "new york": "JFK,EWR,LGA",
 }
-
-
-class FlightSearchError(RuntimeError):
-    """The live search could not be completed (different from finding no flights)."""
 
 
 def _to_iata(place: Any, suggested_code: Any = None) -> Optional[str]:
@@ -63,34 +53,6 @@ def _is_red_eye(legs: List[Dict[str, Any]]) -> bool:
         if departs and arrives and arrives.date() > departs.date() and arrives.hour < 10:
             return True
     return False
-
-
-def _call_api(params: Dict[str, Any]) -> Dict[str, Any]:
-    """Call SerpApi and return its JSON.
-
-    Error messages never include the request URL, because it contains the API key.
-    """
-    api_key = os.getenv("SERPAPI_API_KEY", "").strip()
-    if not api_key:
-        raise FlightSearchError("SERPAPI_API_KEY is missing from .env")
-    try:
-        response = requests.get(
-            SERPAPI_URL, params={**params, "api_key": api_key}, timeout=REQUEST_TIMEOUT_SECONDS
-        )
-    except requests.RequestException as exc:
-        raise FlightSearchError(f"could not reach SerpApi ({type(exc).__name__})") from None
-
-    try:
-        data = response.json()
-    except ValueError:
-        raise FlightSearchError(f"SerpApi returned HTTP {response.status_code} without valid JSON") from None
-
-    error = str(data.get("error") or "")
-    if response.ok and "returned any results" in error:
-        return {}  # A successful search that found no flights.
-    if error or not response.ok:
-        raise FlightSearchError(f"SerpApi HTTP {response.status_code}: {error or 'unknown error'}")
-    return data
 
 
 def _to_record(
@@ -170,22 +132,22 @@ def search_live_flights(requirements: Dict[str, Any], top_k: int = 5) -> List[Di
         Ranked flight options, or an empty list if the search found none.
 
     Raises:
-        FlightSearchError: If inputs are unusable or the API call fails.
+        LiveSearchError: If inputs are unusable or the API call fails.
     """
     origin = _to_iata(requirements.get("origin"), requirements.get("origin_iata"))
     destination = _to_iata(requirements.get("destination"), requirements.get("destination_iata"))
     if not origin or not destination:
-        raise FlightSearchError("could not work out airport codes for the origin and destination")
+        raise LiveSearchError("could not work out airport codes for the origin and destination")
     try:
         depart = date.fromisoformat(str(requirements.get("departure_date")))
     except ValueError:
-        raise FlightSearchError("departure_date is missing or not YYYY-MM-DD") from None
+        raise LiveSearchError("departure_date is missing or not YYYY-MM-DD") from None
 
     travellers = max(int(requirements.get("traveller_count") or 1), 1)
     duration_days = max(int(requirements.get("duration_days") or 4), 1)
     return_date = (depart + timedelta(days=duration_days - 1)).isoformat()
 
-    data = _call_api({
+    data = call_serpapi({
         "engine": "google_flights",
         "type": "1",  # 1 = round trip
         "departure_id": origin,

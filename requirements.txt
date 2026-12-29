@@ -4,6 +4,10 @@ python-dotenv==1.2.2
 langsmith==0.8.7
 requests==2.34.2
 
+# Web API for the React frontend
+fastapi==0.170.1
+uvicorn==0.58.0
+
 # Notebook support
 ipykernel==6.29.5
 jupyter==1.1.1

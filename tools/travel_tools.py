@@ -13,7 +13,9 @@ from utils import PROJECT_ROOT, load_json_file
 
 
 def load_travel_data(data_dir: Path | None = None) -> Dict[str, List[Dict[str, Any]]]:
-    """Load flights, hotels, and activities from local JSON files.
+    """Load sample flights, hotels, and activities from local JSON files.
+
+    Used only in offline mode. In live mode the workers call the APIs instead.
 
     Args:
         data_dir: Optional directory containing sample JSON files.

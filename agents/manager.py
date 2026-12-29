@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import date, timedelta
-from typing import Any, Dict, List
+from typing import Any, Callable, Dict, List
 
 from agents.critic import ItineraryCritic
 from agents.workers import ActivityWorker, FlightWorker, HotelWorker
@@ -19,8 +19,23 @@ GROUNDING_RULES = (
     "Never invent a return flight number or time; say the return flight is chosen when booking. "
     "For flights, price_inr is per person and total_price_inr is for the whole party. "
     "A flight tagged red-eye is a red-eye whatever its departure time: never say it avoids red-eye travel. "
-    "If a worker reports a warning or SAMPLE DATA, repeat that clearly in the plan."
+    "Use only flights, hotels, and activities from the worker outputs, by their exact names. If a worker "
+    "found none, say so and leave that part unplanned instead of suggesting your own. "
+    "An activity cost_inr of null means the price is unknown: never estimate it or call it free, "
+    "leave it out of the budget total, and say activity costs are not included. "
+    "If a worker reports a warning, repeat it clearly in the plan."
 )
+
+DAILY_PLAN_FORMAT = (
+    " daily_plan must be a list with one object per day: {date, activities}. activities is a list of "
+    "{name, time, notes}, where name is the exact activity name and time is like 10:00 or null. "
+    "Use each activity at most once in the whole trip. When enough activities are available, plan 2 or 3 "
+    "on each full day, and only what fits around the flights on the first and last day."
+)
+
+
+class PlanningCancelled(Exception):
+    """The user cancelled before the plan was finished."""
 
 
 class TravelPlannerManager:
@@ -31,10 +46,14 @@ class TravelPlannerManager:
 
         Args:
             llm: LLM client wrapper.
-            travel_data: Optional preloaded travel data.
+            travel_data: Optional sample data for offline mode. Live mode ignores it, because each
+                worker fetches its own data from an API.
         """
         self.llm = llm
-        self.travel_data = travel_data or load_travel_data()
+        if llm.demo_mode == "live":
+            self.travel_data = {"flights": [], "hotels": [], "activities": []}
+        else:
+            self.travel_data = travel_data or load_travel_data()
         self.flight_worker = FlightWorker(llm, self.travel_data["flights"])
         self.hotel_worker = HotelWorker(llm, self.travel_data["hotels"])
         self.activity_worker = ActivityWorker(llm, self.travel_data["activities"])
@@ -164,20 +183,29 @@ class TravelPlannerManager:
             "missing_information": [],
         }
 
-    def run_workers(self, requirements: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    def run_workers(
+        self,
+        requirements: Dict[str, Any],
+        before_each: Callable[[], None] = lambda: None,
+    ) -> Dict[str, Dict[str, Any]]:
         """Run all specialist workers.
 
         Args:
             requirements: Structured travel requirements.
+            before_each: Called before each worker. It can raise an error to stop early.
 
         Returns:
             Mapping of worker names to reports.
         """
-        return {
-            "flight": self.flight_worker.run(requirements),
-            "hotel": self.hotel_worker.run(requirements),
-            "activities": self.activity_worker.run(requirements),
-        }
+        reports = {}
+        for name, worker in (
+            ("flight", self.flight_worker),
+            ("hotel", self.hotel_worker),
+            ("activities", self.activity_worker),
+        ):
+            before_each()
+            reports[name] = worker.run(requirements)
+        return reports
 
     def create_draft_itinerary(
         self,
@@ -200,6 +228,7 @@ class TravelPlannerManager:
                 "Return JSON with keys: selected_flight, selected_hotel, daily_plan, budget, tradeoffs, assumptions. "
                 "Keep the plan practical and day-wise."
                 + GROUNDING_RULES
+                + DAILY_PLAN_FORMAT
             )
             return self.llm.complete_json(
                 system_prompt,
@@ -301,8 +330,10 @@ class TravelPlannerManager:
             system_prompt = (
                 "You are the final manager agent. Refine the itinerary using critic feedback. "
                 "Return JSON with keys: final_itinerary, changes_after_critique, final_notes. "
-                "Keep recommendations grounded in the worker outputs."
+                "Keep recommendations grounded in the worker outputs. "
+                "final_itinerary keeps the same keys as draft_itinerary."
                 + GROUNDING_RULES
+                + DAILY_PLAN_FORMAT
             )
             final_output = self.llm.complete_json(
                 system_prompt,
@@ -348,19 +379,31 @@ class TravelPlannerManager:
             ],
         }
 
-    def run(self, user_request: str) -> Dict[str, Any]:
+    def run(self, user_request: str, should_stop: Callable[[], bool] | None = None) -> Dict[str, Any]:
         """Run the complete manager-worker-reflexion pipeline.
 
         Args:
             user_request: Natural-language trip request.
+            should_stop: Optional check made before each step. If it returns True, planning stops.
 
         Returns:
             Full state trace for the run.
+
+        Raises:
+            PlanningCancelled: If should_stop returned True.
         """
+        def check_cancelled() -> None:
+            if should_stop and should_stop():
+                raise PlanningCancelled()
+
+        check_cancelled()
         requirements = self.parse_request(user_request)
-        worker_outputs = self.run_workers(requirements)
+        worker_outputs = self.run_workers(requirements, check_cancelled)
+        check_cancelled()
         draft_itinerary = self.create_draft_itinerary(requirements, worker_outputs)
+        check_cancelled()
         critique = self.critic.evaluate(requirements, draft_itinerary, worker_outputs)
+        check_cancelled()
         final_output = self.refine_itinerary(requirements, draft_itinerary, critique, worker_outputs)
 
         return {

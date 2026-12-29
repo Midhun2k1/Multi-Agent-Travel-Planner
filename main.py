@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import argparse
 import os
-from typing import Any, Dict
+from typing import Any, Callable, Dict
 
 from agents.manager import TravelPlannerManager
-from tools.travel_tools import load_travel_data
 from utils import LLMClient, load_project_env, pretty_json
 
 
@@ -36,12 +35,17 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def run_pipeline(user_request: str, demo_mode: str | None = None) -> Dict[str, Any]:
+def run_pipeline(
+    user_request: str,
+    demo_mode: str | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> Dict[str, Any]:
     """Run the travel-planner pipeline.
 
     Args:
         user_request: Natural-language request.
         demo_mode: Optional override for DEMO_MODE.
+        should_stop: Optional check that stops planning early when it returns True.
 
     Returns:
         Full pipeline result.
@@ -61,9 +65,8 @@ def run_pipeline(user_request: str, demo_mode: str | None = None) -> Dict[str, A
         model_name=settings["model_name"],
         temperature=temperature,
     )
-    travel_data = load_travel_data()
-    manager = TravelPlannerManager(llm=llm, travel_data=travel_data)
-    return manager.run(user_request)
+    manager = TravelPlannerManager(llm=llm)
+    return manager.run(user_request, should_stop)
 
 
 def main() -> None:
