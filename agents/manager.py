@@ -76,7 +76,8 @@ class TravelPlannerManager:
                 "origin, destination, origin_iata, destination_iata, departure_date, duration_days, traveller_count, budget_level, "
                 "hotel_budget_inr, avoid_red_eye, preferences, assumptions, missing_information. "
                 "Use null for unknown values and do not invent precise budgets unless stated. "
-                "origin and destination are city names; origin_iata and destination_iata are the "
+                "origin and destination are city names, keeping the state or country if the user gave one, "
+                "such as 'Kochi, Japan'; origin_iata and destination_iata are the "
                 "3-letter code of each city's main airport. departure_date is YYYY-MM-DD, "
                 "or null if the user gave no date."
             )
@@ -128,7 +129,7 @@ class TravelPlannerManager:
         origin = None
         destination = None
 
-        from_match = re.search(r"from\s+([a-zA-Z ]+?)\s+to\s+([a-zA-Z ]+?)(?:\s+for|\s+with|\.|,|$)", user_request, re.IGNORECASE)
+        from_match = re.search(r"from\s+([a-zA-Z ]+?)(?:,[a-zA-Z ,]+?)?\s+to\s+([a-zA-Z ]+?)(?:\s+for|\s+with|\.|,|$)", user_request, re.IGNORECASE)
         if from_match:
             origin_raw = from_match.group(1).strip()
             destination_raw = from_match.group(2).strip()

@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import TripOptions, { EMPTY_OPTIONS, buildPrompt } from './TripOptions.jsx'
 
 const EXAMPLES = [
   'Plan a 4-day trip from Mumbai to Singapore for two people. Avoid red-eye flights. I like food and city views. Hotel budget under ₹45,000.',
@@ -9,7 +10,9 @@ const EXAMPLES = [
 const rupees = (amount) => (amount == null ? 'Not available' : `₹${amount.toLocaleString('en-IN')}`)
 
 export default function App() {
+  const [useOptions, setUseOptions] = useState(false)
   const [request, setRequest] = useState('')
+  const [options, setOptions] = useState(EMPTY_OPTIONS)
   const [plan, setPlan] = useState(null)
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
@@ -18,6 +21,7 @@ export default function App() {
 
   async function handleSubmit(event) {
     event.preventDefault()
+    const prompt = useOptions ? buildPrompt(options) : request.trim()
     const controller = new AbortController()
     controllerRef.current = controller
     setLoading(true)
@@ -28,7 +32,7 @@ export default function App() {
       const response = await fetch('/api/plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ request: request.trim() }),
+        body: JSON.stringify({ request: prompt }),
         signal: controller.signal,
       })
       const data = await response.json().catch(() => null)
@@ -50,20 +54,31 @@ export default function App() {
     <main>
       <h1>Where do you want to go?</h1>
 
+      <div className="modes">
+        <button type="button" aria-pressed={!useOptions} onClick={() => setUseOptions(false)}>Describe trip</button>
+        <button type="button" aria-pressed={useOptions} onClick={() => setUseOptions(true)}>Choose options</button>
+      </div>
+
       <form onSubmit={handleSubmit}>
-        <label htmlFor="request">Describe your trip: cities, dates, days, people, budget and what you like.</label>
-        <textarea
-          id="request"
-          rows="4"
-          minLength="5"
-          maxLength="1000"
-          required
-          value={request}
-          onChange={(event) => setRequest(event.target.value)}
-          placeholder="Plan a 4-day trip from Mumbai to Singapore for two people, leaving 15 March 2027…"
-        />
+        {useOptions ? (
+          <TripOptions options={options} onChange={setOptions} />
+        ) : (
+          <>
+            <label htmlFor="request">Describe your trip: cities, dates, days, people, budget and what you like.</label>
+            <textarea
+              id="request"
+              rows="4"
+              minLength="5"
+              maxLength="1000"
+              required
+              value={request}
+              onChange={(event) => setRequest(event.target.value)}
+              placeholder="Plan a 4-day trip from Mumbai to Singapore for two people, leaving 15 March 2027…"
+            />
+          </>
+        )}
         <div className="actions">
-          <button type="submit" disabled={loading || request.trim().length < 5}>
+          <button type="submit" disabled={loading || (!useOptions && request.trim().length < 5)}>
             {loading ? 'Planning…' : 'Plan my trip'}
           </button>
           {loading && (
@@ -72,7 +87,7 @@ export default function App() {
         </div>
       </form>
 
-      {!plan && !loading && (
+      {!useOptions && !plan && !loading && (
         <section className="examples">
           <p>Or try an example:</p>
           {EXAMPLES.map((example) => (

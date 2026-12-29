@@ -5,8 +5,12 @@ Docs: https://serpapi.com/google-flights-api
 
 from __future__ import annotations
 
+import unicodedata
 from datetime import date, datetime, timedelta
+from math import cos, hypot, radians
 from typing import Any, Dict, List, Optional
+
+import airportsdata
 
 from tools.serpapi_client import LiveSearchError, call_serpapi
 
@@ -20,17 +24,61 @@ CITY_TO_IATA = {
     "tokyo": "HND,NRT", "paris": "CDG,ORY", "new york": "JFK,EWR,LGA",
 }
 
+AIRPORTS = airportsdata.load("IATA")
+MAX_AIRPORT_DISTANCE_KM = 150
+
+
+def _plain(text: str) -> str:
+    """Lowercase text without accents, so "Kōchi" matches "Kochi"."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(char for char in decomposed if not unicodedata.combining(char)).strip().lower()
+
+
+def _distance_km(first: Dict[str, Any], second: Dict[str, Any]) -> float:
+    """Approximate distance between two airports, accurate enough for nearby ones."""
+    lat_km = (first["lat"] - second["lat"]) * 111
+    lon_km = (first["lon"] - second["lon"]) * 111 * cos(radians(first["lat"]))
+    return hypot(lat_km, lon_km)
+
+
+def _correct_airport(city: str, code: str) -> str:
+    """Fix an airport code the LLM got wrong, such as Kagoshima (KOJ) for Kochi, Japan.
+
+    The code is replaced only if exactly one airport in the same country carries the city's
+    name and the suggested one is far away from it.
+    """
+    suggested = AIRPORTS.get(code)
+    name = _plain(city)
+    if not suggested or not name:
+        return code
+    matches = [
+        airport for airport in AIRPORTS.values()
+        if airport["country"] == suggested["country"]
+        and (_plain(airport["city"]) == name or _plain(airport["name"]).startswith(f"{name} "))
+    ]
+    if len(matches) == 1 and _distance_km(suggested, matches[0]) > MAX_AIRPORT_DISTANCE_KM:
+        return matches[0]["iata"]
+    return code
+
 
 def _to_iata(place: Any, suggested_code: Any = None) -> Optional[str]:
     """Resolve a city name or airport code to IATA code(s)."""
     text = str(place or "").strip()
-    # Check the city map first: "Goa" also looks like a code, but GOA is Genoa, Italy.
-    if text.lower() in CITY_TO_IATA:
-        return CITY_TO_IATA[text.lower()]
-    for candidate in (str(suggested_code or "").strip(), text):
-        if len(candidate) == 3 and candidate.isascii() and candidate.isalpha():
-            return candidate.upper()
-    return None
+    suggested = str(suggested_code or "").strip().upper()
+    if not (len(suggested) == 3 and suggested.isascii() and suggested.isalpha()):
+        suggested = ""
+
+    city, _, region = text.partition(",")  # "Kochi, Japan" -> "Kochi" and "Japan"
+    known = CITY_TO_IATA.get(city.strip().lower())
+    # Several cities can share a name. If a country was given and the suggested airport is not one
+    # of ours, it is a different city, such as Kochi in Japan.
+    # The map wins otherwise: "Goa" looks like a code, but GOA is Genoa, Italy.
+    is_other_city = region.strip() and suggested and suggested != city.strip().upper()
+    if known and (suggested in known.split(",") or not is_other_city):
+        return known
+    if suggested:
+        return _correct_airport(city, suggested)
+    return text.upper() if len(text) == 3 and text.isascii() and text.isalpha() else None
 
 
 def _parse_time(value: Any) -> Optional[datetime]:

@@ -3,6 +3,7 @@ openai==2.38.0
 python-dotenv==1.2.2
 langsmith==0.8.7
 requests==2.34.2
+airportsdata==20261207
 
 # Web API for the React frontend
 fastapi==0.170.1

@@ -146,6 +146,8 @@ python main.py --demo-mode live
 - `notebook.ipynb` — guided practical walkthrough for live teaching
 - `server.py` — web API used by the React page
 - `frontend/src/App.jsx` — the React page
+- `frontend/src/PlaceInput.jsx` and `places.js` — city suggestions from the free Open-Meteo API (non-commercial use)
+- `frontend/src/TripOptions.jsx` — the options form, which builds a prompt from its fields
 - `main.py` — command-line runner for the complete pipeline
 - `agents/manager.py` — manager agent that extracts requirements, delegates, synthesises, and refines
 - `agents/workers.py` — flight, hotel, and activity worker agents
