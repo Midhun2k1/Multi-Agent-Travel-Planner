@@ -18,6 +18,7 @@ GROUNDING_RULES = (
     "assumption from the requirements listed as an assumption. "
     "Never invent a return flight number or time; say the return flight is chosen when booking. "
     "For flights, price_inr is per person and total_price_inr is for the whole party. "
+    "A flight tagged red-eye is a red-eye whatever its departure time: never say it avoids red-eye travel. "
     "If a worker reports a warning or SAMPLE DATA, repeat that clearly in the plan."
 )
 
@@ -303,7 +304,7 @@ class TravelPlannerManager:
                 "Keep recommendations grounded in the worker outputs."
                 + GROUNDING_RULES
             )
-            return self.llm.complete_json(
+            final_output = self.llm.complete_json(
                 system_prompt,
                 {
                     "requirements": requirements,
@@ -313,6 +314,11 @@ class TravelPlannerManager:
                 },
                 purpose="final itinerary refinement",
             )
+            # Added in code so the LLM cannot drop or contradict a worker's warning.
+            final_output["warnings"] = [
+                report["warning"] for report in worker_outputs.values() if report.get("warning")
+            ]
+            return final_output
 
         refined = dict(draft_itinerary)
         changes = []
