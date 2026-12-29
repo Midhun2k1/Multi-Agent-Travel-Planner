@@ -6,7 +6,7 @@ import argparse
 import os
 from typing import Any, Callable, Dict
 
-from agents.manager import TravelPlannerManager
+from agents.manager import StepCallback, TravelPlannerManager
 from utils import LLMClient, load_project_env, pretty_json
 
 
@@ -39,6 +39,7 @@ def run_pipeline(
     user_request: str,
     demo_mode: str | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_step: StepCallback | None = None,
 ) -> Dict[str, Any]:
     """Run the travel-planner pipeline.
 
@@ -46,6 +47,7 @@ def run_pipeline(
         user_request: Natural-language request.
         demo_mode: Optional override for DEMO_MODE.
         should_stop: Optional check that stops planning early when it returns True.
+        on_step: Optional callback for live progress.
 
     Returns:
         Full pipeline result.
@@ -66,7 +68,7 @@ def run_pipeline(
         temperature=temperature,
     )
     manager = TravelPlannerManager(llm=llm)
-    return manager.run(user_request, should_stop)
+    return manager.run(user_request, should_stop, on_step)
 
 
 def main() -> None:

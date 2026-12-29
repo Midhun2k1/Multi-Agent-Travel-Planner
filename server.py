@@ -6,12 +6,14 @@ Run: python server.py, then open http://localhost:8000
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
-from typing import Any, Dict, List
+from typing import Any, AsyncIterator, Dict, List
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -120,24 +122,48 @@ def build_view(result: Dict[str, Any]) -> Dict[str, Any]:
 
 
 @app.post("/api/plan")
-async def create_plan(body: PlanRequest, http_request: Request) -> Dict[str, Any]:
-    """Run the agents for one trip request, stopping early if the user cancels."""
+async def create_plan(body: PlanRequest, http_request: Request) -> StreamingResponse:
+    """Run the agents and stream one JSON object per line.
+
+    Each line has a type: "step" for live progress, then one final "plan" or "error".
+    Planning stops early if the user cancels, which closes the connection.
+    """
+    loop = asyncio.get_running_loop()
+    events: asyncio.Queue[Dict[str, Any]] = asyncio.Queue()
     cancelled = threading.Event()
-    planning = asyncio.create_task(asyncio.to_thread(run_pipeline, body.request, None, cancelled.is_set))
-    try:
-        # The Cancel button closes the connection, so check for that while the agents work.
-        while not planning.done():
-            await asyncio.wait({planning}, timeout=0.5)
-            if not planning.done() and await http_request.is_disconnected():
-                cancelled.set()
-        return build_view(planning.result())
-    except PlanningCancelled:
-        logging.getLogger("uvicorn.error").info("Trip planning cancelled by the user")
-        raise HTTPException(499, "Planning was cancelled.") from None
-    except Exception:
-        # Details go to the terminal only, since they may include private settings.
-        logging.exception("Trip planning failed")
-        raise HTTPException(500, "Could not create the plan. Check the server terminal for details.") from None
+
+    def send(event: Dict[str, Any]) -> None:
+        loop.call_soon_threadsafe(events.put_nowait, event)
+
+    def on_step(agent: str, kind: str, text: str) -> None:
+        send({"type": "step", "agent": agent, "kind": kind, "text": text})
+
+    def work() -> None:
+        try:
+            result = run_pipeline(body.request, should_stop=cancelled.is_set, on_step=on_step)
+            send({"type": "plan", "plan": build_view(result)})
+        except PlanningCancelled:
+            logging.getLogger("uvicorn.error").info("Trip planning cancelled by the user")
+        except Exception:
+            # Details go to the terminal only, since they may include private settings.
+            logging.exception("Trip planning failed")
+            send({"type": "error", "detail": "Could not create the plan. Check the server terminal for details."})
+
+    async def stream() -> AsyncIterator[str]:
+        loop.run_in_executor(None, work)
+        try:
+            while not await http_request.is_disconnected():
+                try:
+                    event = await asyncio.wait_for(events.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    continue
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+                if event["type"] != "step":
+                    return
+        finally:
+            cancelled.set()
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
 
 
 if FRONTEND_BUILD.exists():

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, timedelta
 from typing import Any, Callable, Dict, List
 
 from agents.critic import ItineraryCritic
 from agents.workers import ActivityWorker, FlightWorker, HotelWorker
 from tools.travel_tools import estimate_trip_budget, load_travel_data
-from utils import LLMClient
+from utils import LLMClient, compact_reports
 
 DEFAULT_DAYS_UNTIL_DEPARTURE = 30
 
@@ -26,12 +27,19 @@ GROUNDING_RULES = (
     "If a worker reports a warning, repeat it clearly in the plan."
 )
 
-DAILY_PLAN_FORMAT = (
-    " daily_plan must be a list with one object per day: {date, activities}. activities is a list of "
-    "{name, time, notes}, where name is the exact activity name and time is like 10:00 or null. "
+# The LLM returns only its choices. _fill_plan() adds prices and details, which is faster than
+# having the LLM copy them and avoids copying mistakes.
+PLAN_FORMAT = (
+    " flight_id and hotel_name are the exact flight_id and name of the chosen options, or null if there "
+    "are none. daily_plan must be a list with one object per day: {date, activities}. activities is a list "
+    "of {name, time}, where name is the exact activity name and time is like 10:00 or null. "
+    "tradeoffs and assumptions are lists of short sentences. "
     "Use each activity at most once in the whole trip. When enough activities are available, plan 2 or 3 "
     "on each full day, and only what fits around the flights on the first and last day."
 )
+
+# Receives live progress as (agent, kind, text). kind is start, trace, result, or warning.
+StepCallback = Callable[[str, str, str], None]
 
 
 class PlanningCancelled(Exception):
@@ -187,26 +195,93 @@ class TravelPlannerManager:
     def run_workers(
         self,
         requirements: Dict[str, Any],
-        before_each: Callable[[], None] = lambda: None,
+        before_each: Callable[[str], None] = lambda name: None,
+        after_each: Callable[[str, Dict[str, Any]], None] = lambda name, report: None,
     ) -> Dict[str, Dict[str, Any]]:
-        """Run all specialist workers.
+        """Run all specialist workers at the same time.
 
         Args:
             requirements: Structured travel requirements.
-            before_each: Called before each worker. It can raise an error to stop early.
+            before_each: Called with each worker name before any starts. It can raise an error to stop early.
+            after_each: Called with the worker name and its report as each one finishes.
 
         Returns:
             Mapping of worker names to reports.
         """
+        workers = {"flight": self.flight_worker, "hotel": self.hotel_worker, "activities": self.activity_worker}
+        for name in workers:
+            before_each(name)
         reports = {}
-        for name, worker in (
-            ("flight", self.flight_worker),
-            ("hotel", self.hotel_worker),
-            ("activities", self.activity_worker),
-        ):
-            before_each()
-            reports[name] = worker.run(requirements)
-        return reports
+        with ThreadPoolExecutor(max_workers=len(workers)) as pool:
+            futures = {pool.submit(worker.run, requirements): name for name, worker in workers.items()}
+            for future in as_completed(futures):
+                name = futures[future]
+                reports[name] = future.result()
+                after_each(name, reports[name])
+        return {name: reports[name] for name in workers}
+
+    @staticmethod
+    def _fill_plan(
+        choices: Any,
+        requirements: Dict[str, Any],
+        worker_outputs: Dict[str, Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """Turn the LLM's choices into a full itinerary using the workers' real data.
+
+        Args:
+            choices: LLM output with flight_id, hotel_name, daily_plan, tradeoffs, and assumptions.
+            requirements: Structured travel requirements.
+            worker_outputs: Outputs from specialist workers.
+
+        Returns:
+            Itinerary with the selected flight and hotel, daily plan, and budget.
+        """
+        choices = choices if isinstance(choices, dict) else {}
+
+        def pick(worker: str, key: str, chosen: Any) -> Dict[str, Any] | None:
+            report = worker_outputs[worker]
+            options = report.get("options") or []
+            return next((item for item in options if item.get(key) == chosen), report.get("recommendation"))
+
+        flight = pick("flight", "flight_id", choices.get("flight_id"))
+        hotel = pick("hotel", "name", choices.get("hotel_name"))
+        places = {place["name"]: place for place in worker_outputs["activities"].get("options") or []}
+
+        daily_plan = []
+        used = set()
+        days = choices.get("daily_plan")
+        for number, day in enumerate(days if isinstance(days, list) else [], start=1):
+            day = day if isinstance(day, dict) else {}
+            activities = []
+            for item in day.get("activities") or []:
+                name = item.get("name") if isinstance(item, dict) else item
+                if name not in places or name in used:  # Skip invented or repeated places.
+                    continue
+                used.add(name)
+                activities.append({
+                    "name": name,
+                    "time": item.get("time") if isinstance(item, dict) else None,
+                    "area": places[name].get("area"),
+                    "notes": places[name].get("notes"),
+                })
+            daily_plan.append({"day": number, "date": day.get("date"), "activities": activities})
+
+        travellers = max(int(requirements.get("traveller_count") or 1), 1)
+        flight_cost = (flight.get("total_price_inr") or flight["price_inr"] * travellers) if flight else None
+        hotel_cost = hotel.get("total_price_inr") if hotel else None
+        return {
+            "selected_flight": flight,
+            "selected_hotel": hotel,
+            "daily_plan": daily_plan,
+            "budget": {
+                "flights_inr": flight_cost,
+                "hotel_inr": hotel_cost,
+                "activities_inr": "not included, prices unknown",
+                "estimated_total_inr": (flight_cost or 0) + (hotel_cost or 0),
+            },
+            "tradeoffs": choices.get("tradeoffs") or [],
+            "assumptions": choices.get("assumptions") or [],
+        }
 
     def create_draft_itinerary(
         self,
@@ -226,16 +301,17 @@ class TravelPlannerManager:
             system_prompt = (
                 "You are the synthesis manager in a travel-planning team. "
                 "Create a first-draft itinerary using only the worker outputs. "
-                "Return JSON with keys: selected_flight, selected_hotel, daily_plan, budget, tradeoffs, assumptions. "
+                "Return JSON with keys: flight_id, hotel_name, daily_plan, tradeoffs, assumptions. "
                 "Keep the plan practical and day-wise."
                 + GROUNDING_RULES
-                + DAILY_PLAN_FORMAT
+                + PLAN_FORMAT
             )
-            return self.llm.complete_json(
+            choices = self.llm.complete_json(
                 system_prompt,
-                {"requirements": requirements, "worker_outputs": worker_outputs},
+                {"requirements": requirements, "worker_outputs": compact_reports(worker_outputs)},
                 purpose="initial itinerary synthesis",
             )
+            return self._fill_plan(choices, requirements, worker_outputs)
 
         flight = worker_outputs["flight"].get("recommendation")
         hotel = worker_outputs["hotel"].get("recommendation")
@@ -332,9 +408,10 @@ class TravelPlannerManager:
                 "You are the final manager agent. Refine the itinerary using critic feedback. "
                 "Return JSON with keys: final_itinerary, changes_after_critique, final_notes. "
                 "Keep recommendations grounded in the worker outputs. "
-                "final_itinerary keeps the same keys as draft_itinerary."
+                "final_itinerary has the keys flight_id, hotel_name, daily_plan, tradeoffs, assumptions. "
+                "changes_after_critique and final_notes are lists of at most 3 short sentences."
                 + GROUNDING_RULES
-                + DAILY_PLAN_FORMAT
+                + PLAN_FORMAT
             )
             final_output = self.llm.complete_json(
                 system_prompt,
@@ -342,9 +419,12 @@ class TravelPlannerManager:
                     "requirements": requirements,
                     "draft_itinerary": draft_itinerary,
                     "critique": critique,
-                    "worker_outputs": worker_outputs,
+                    "worker_outputs": compact_reports(worker_outputs),
                 },
                 purpose="final itinerary refinement",
+            )
+            final_output["final_itinerary"] = self._fill_plan(
+                final_output.get("final_itinerary"), requirements, worker_outputs
             )
             # Added in code so the LLM cannot drop or contradict a worker's warning.
             final_output["warnings"] = [
@@ -380,12 +460,18 @@ class TravelPlannerManager:
             ],
         }
 
-    def run(self, user_request: str, should_stop: Callable[[], bool] | None = None) -> Dict[str, Any]:
+    def run(
+        self,
+        user_request: str,
+        should_stop: Callable[[], bool] | None = None,
+        on_step: StepCallback | None = None,
+    ) -> Dict[str, Any]:
         """Run the complete manager-worker-reflexion pipeline.
 
         Args:
             user_request: Natural-language trip request.
             should_stop: Optional check made before each step. If it returns True, planning stops.
+            on_step: Optional callback for live progress.
 
         Returns:
             Full state trace for the run.
@@ -393,19 +479,41 @@ class TravelPlannerManager:
         Raises:
             PlanningCancelled: If should_stop returned True.
         """
-        def check_cancelled() -> None:
+        def tell(agent: str, kind: str, text: str) -> None:
+            if on_step:
+                on_step(agent, kind, text)
+
+        def begin(agent: str, text: str) -> None:
             if should_stop and should_stop():
                 raise PlanningCancelled()
+            tell(agent, "start", text)
 
-        check_cancelled()
+        def report_worker(name: str, report: Dict[str, Any]) -> None:
+            tell(name, "result", f"{len(report.get('options') or [])} options found")
+            trace = report.get("react_trace")
+            for line in trace if isinstance(trace, list) else []:
+                tell(name, "trace", str(line))
+            if report.get("warning"):
+                tell(name, "warning", report["warning"])
+
+        begin("manager", "reading your request")
         requirements = self.parse_request(user_request)
-        worker_outputs = self.run_workers(requirements, check_cancelled)
-        check_cancelled()
+        tell("manager", "result", f"{requirements.get('origin')} to {requirements.get('destination')}, "
+                                  f"{requirements.get('duration_days')} days")
+        searches = {"flight": "searching flights", "hotel": "searching hotels", "activities": "searching places to visit"}
+        worker_outputs = self.run_workers(requirements, lambda name: begin(name, searches[name]), report_worker)
+
+        begin("manager", "writing the first draft")
         draft_itinerary = self.create_draft_itinerary(requirements, worker_outputs)
-        check_cancelled()
+        tell("manager", "result", "draft ready")
+
+        begin("critic", "checking the draft")
         critique = self.critic.evaluate(requirements, draft_itinerary, worker_outputs)
-        check_cancelled()
+        tell("critic", "result", "review sent to the manager")
+
+        begin("manager", "improving the plan")
         final_output = self.refine_itinerary(requirements, draft_itinerary, critique, worker_outputs)
+        tell("manager", "result", "plan ready")
 
         return {
             "user_request": user_request,

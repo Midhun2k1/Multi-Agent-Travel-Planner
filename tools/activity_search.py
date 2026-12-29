@@ -11,26 +11,32 @@ from itertools import zip_longest
 from math import log10
 from typing import Any, Dict, List
 
-from tools.serpapi_client import LiveSearchError, call_serpapi
+from tools.serpapi_client import LiveSearchError, call_serpapi_cached
 
-MAX_SEARCHES = 3  # Each one uses a search from the monthly quota.
+CACHE_DAYS = 7  # Places rarely change, so repeat trips to a city use no new searches.
+FOOD_WORDS = ("food", "cuisine", "restaurant", "dining", "eating", "street eats")
 MIN_RATING = 4.0
 
 
 def _build_queries(destination: str, preferences: List[str]) -> Dict[str, str]:
-    """Map each preference to a search, adding a general one if there are few preferences."""
-    queries = {
-        preference: f"best {'local food' if preference.lower() == 'food' else preference} in {destination}"
-        for preference in preferences[:MAX_SEARCHES]
-    }
-    if len(queries) < 2:
-        queries["sightseeing"] = f"top tourist attractions in {destination}"
+    """Build one sightseeing search for all preferences, plus one for food if wanted.
+
+    Food has its own search because a combined one returns almost no food places.
+    """
+    food = [item for item in preferences if any(word in item.lower() for word in FOOD_WORDS)]
+    others = [item for item in preferences if item not in food]
+    purpose = f"places to visit for {', '.join(others)}" if others else "tourist attractions"
+    queries = {"sightseeing": f"top {purpose} in {destination}"}
+    if food:
+        queries["food"] = f"best local food in {destination}"
     return queries
 
 
 def _search_places(query: str, tag: str, destination: str) -> List[Dict[str, Any]]:
     """Run one search and return well-rated places, best first."""
-    data = call_serpapi({"engine": "google_maps", "type": "search", "q": query, "gl": "in", "hl": "en"})
+    data = call_serpapi_cached(
+        {"engine": "google_maps", "type": "search", "q": query, "gl": "in", "hl": "en"}, CACHE_DAYS
+    )
     places = data.get("local_results") or []
     if not places and data.get("place_results"):  # Returned when only one place matches.
         places = [data["place_results"]]
@@ -66,7 +72,7 @@ def search_live_activities(requirements: Dict[str, Any]) -> List[Dict[str, Any]]
         requirements: Parsed travel requirements.
 
     Returns:
-        Places alternating between preferences (about two per day), or an empty list.
+        Places alternating between sightseeing and food (about two per day), or an empty list.
 
     Raises:
         LiveSearchError: If the destination is missing or an API call fails.
@@ -82,7 +88,7 @@ def search_live_activities(requirements: Dict[str, Any]) -> List[Dict[str, Any]]
     with ThreadPoolExecutor(max_workers=len(queries)) as pool:
         groups = list(pool.map(lambda item: _search_places(item[1], item[0], destination), queries.items()))
 
-    # Take one from each preference in turn, so no single preference fills the list.
+    # Take one from each search in turn, so neither fills the list.
     activities: Dict[str, Dict[str, Any]] = {}
     for row in zip_longest(*groups):
         for place in filter(None, row):

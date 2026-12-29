@@ -80,8 +80,10 @@ SERPAPI_API_KEY=your-serpapi-key-here
 Live mode never uses the sample files. If an API call fails, that part of the plan is left
 empty and a warning is shown.
 
-A live plan uses up to 6 of SerpApi's 250 free monthly searches: 1 for flights, 1 or 2 for
-hotels, and 2 or 3 for activities. Repeating the same search within an hour is free.
+A live plan usually uses 3 or 4 of SerpApi's 250 free monthly searches: 1 for flights, 1 for
+hotels (2 if nothing fits the budget), and 1 or 2 for activities. Places are saved in `.cache` for
+7 days, so another trip to the same city with the same interests uses about 2. Repeating the same
+flight or hotel search within an hour is free.
 
 Include a departure date in live requests, such as "leaving 15 March 2027". Without one, the
 manager assumes 30 days from today and lists that as an assumption. Activity ticket prices are
@@ -146,6 +148,7 @@ python main.py --demo-mode live
 - `notebook.ipynb` — guided practical walkthrough for live teaching
 - `server.py` — web API used by the React page
 - `frontend/src/App.jsx` — the React page
+- `frontend/src/AgentScreen.jsx` — mini screen that shows the agents' steps live
 - `frontend/src/PlaceInput.jsx` and `places.js` — city suggestions from the free Open-Meteo API (non-commercial use)
 - `frontend/src/TripOptions.jsx` — the options form, which builds a prompt from its fields
 - `main.py` — command-line runner for the complete pipeline

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from utils import LLMClient
+from utils import LLMClient, compact_reports
 
 
 class ItineraryCritic:
@@ -39,14 +39,15 @@ class ItineraryCritic:
                 "You are a Reflexion critic for a travel-planning agent team. "
                 "Return JSON with keys: overall_assessment, issues, revision_instructions, quality_score. "
                 "Check budget, pacing, constraints, unsupported assumptions, and preference fit. "
-                "Do not invent facts beyond the provided worker outputs."
+                "Do not invent facts beyond the provided worker outputs. "
+                "List at most 4 issues, one short sentence each."
             )
             return self.llm.complete_json(
                 system_prompt,
                 {
                     "requirements": requirements,
                     "draft_itinerary": draft_itinerary,
-                    "worker_outputs": worker_outputs,
+                    "worker_outputs": compact_reports(worker_outputs),
                 },
                 purpose="itinerary critique",
             )

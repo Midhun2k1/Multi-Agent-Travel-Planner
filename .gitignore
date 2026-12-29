@@ -13,6 +13,9 @@ venv/
 __pycache__/
 *.py[cod]
 
+# Saved API results
+.cache/
+
 # Frontend
 node_modules/
 frontend/dist/

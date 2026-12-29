@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import AgentScreen from './AgentScreen.jsx'
 import TripOptions, { EMPTY_OPTIONS, buildPrompt } from './TripOptions.jsx'
 
 const EXAMPLES = [
@@ -9,6 +10,19 @@ const EXAMPLES = [
 
 const rupees = (amount) => (amount == null ? 'Not available' : `₹${amount.toLocaleString('en-IN')}`)
 
+// The server sends one JSON object per line while the agents work.
+async function* readEvents(response) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) return
+    const lines = (buffer + value).split('\n')
+    buffer = lines.pop() // The last line may not be complete yet.
+    for (const line of lines) yield JSON.parse(line)
+  }
+}
+
 export default function App() {
   const [useOptions, setUseOptions] = useState(false)
   const [request, setRequest] = useState('')
@@ -17,6 +31,8 @@ export default function App() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const [cancelled, setCancelled] = useState(false)
+  const [steps, setSteps] = useState([])
+  const [runId, setRunId] = useState(0) // 0 until the first plan starts
   const controllerRef = useRef(null)
 
   async function handleSubmit(event) {
@@ -26,6 +42,8 @@ export default function App() {
     controllerRef.current = controller
     setLoading(true)
     setCancelled(false)
+    setSteps([])
+    setRunId((id) => id + 1)
     setError('')
     setPlan(null)
     try {
@@ -35,13 +53,18 @@ export default function App() {
         body: JSON.stringify({ request: prompt }),
         signal: controller.signal,
       })
-      const data = await response.json().catch(() => null)
-      if (controller.signal.aborted) return setCancelled(true)
-      if (!response.ok || !data) {
-        const detail = data?.detail
-        throw new Error(typeof detail === 'string' ? detail : 'Could not create the plan. Is the Python server running?')
+      if (!response.ok) throw new Error('Could not create the plan. Is the Python server running?')
+
+      let finished = false
+      for await (const event of readEvents(response)) {
+        if (event.type === 'step') setSteps((previous) => [...previous, event])
+        if (event.type === 'error') throw new Error(event.detail)
+        if (event.type === 'plan') {
+          setPlan(event.plan)
+          finished = true
+        }
       }
-      setPlan(data)
+      if (!finished) throw new Error('The connection closed before the plan was ready. Please try again.')
     } catch (err) {
       if (controller.signal.aborted) return setCancelled(true)
       setError(err instanceof TypeError ? 'Could not reach the Python server. Is it running?' : err.message)
@@ -50,57 +73,64 @@ export default function App() {
     }
   }
 
+  const status = loading ? 'working' : cancelled ? 'cancelled' : error ? 'error' : 'done'
+
   return (
-    <main>
-      <h1>Where do you want to go?</h1>
+    <main className={runId ? 'with-screen' : ''}>
+      <div className="ask">
+        <h1>Where do you want to go?</h1>
 
-      <div className="modes">
-        <button type="button" aria-pressed={!useOptions} onClick={() => setUseOptions(false)}>Describe trip</button>
-        <button type="button" aria-pressed={useOptions} onClick={() => setUseOptions(true)}>Choose options</button>
-      </div>
-
-      <form onSubmit={handleSubmit}>
-        {useOptions ? (
-          <TripOptions options={options} onChange={setOptions} />
-        ) : (
-          <>
-            <label htmlFor="request">Describe your trip: cities, dates, days, people, budget and what you like.</label>
-            <textarea
-              id="request"
-              rows="4"
-              minLength="5"
-              maxLength="1000"
-              required
-              value={request}
-              onChange={(event) => setRequest(event.target.value)}
-              placeholder="Plan a 4-day trip from Mumbai to Singapore for two people, leaving 15 March 2027…"
-            />
-          </>
-        )}
-        <div className="actions">
-          <button type="submit" disabled={loading || (!useOptions && request.trim().length < 5)}>
-            {loading ? 'Planning…' : 'Plan my trip'}
-          </button>
-          {loading && (
-            <button type="button" className="cancel" onClick={() => controllerRef.current?.abort()}>Cancel</button>
-          )}
+        <div className="modes">
+          <button type="button" aria-pressed={!useOptions} onClick={() => setUseOptions(false)}>Describe trip</button>
+          <button type="button" aria-pressed={useOptions} onClick={() => setUseOptions(true)}>Choose options</button>
         </div>
-      </form>
 
-      {!useOptions && !plan && !loading && (
-        <section className="examples">
-          <p>Or try an example:</p>
-          {EXAMPLES.map((example) => (
-            <button key={example} type="button" onClick={() => setRequest(example)}>{example}</button>
-          ))}
-        </section>
-      )}
+        <form onSubmit={handleSubmit}>
+          {useOptions ? (
+            <TripOptions options={options} onChange={setOptions} />
+          ) : (
+            <>
+              <label htmlFor="request">Describe your trip: cities, dates, days, people, budget and what you like.</label>
+              <textarea
+                id="request"
+                rows="4"
+                minLength="5"
+                maxLength="1000"
+                required
+                value={request}
+                onChange={(event) => setRequest(event.target.value)}
+                placeholder="Plan a 4-day trip from Mumbai to Singapore for two people, leaving 15 March 2027…"
+              />
+            </>
+          )}
+          <div className="actions">
+            <button type="submit" disabled={loading || (!useOptions && request.trim().length < 5)}>
+              {loading ? 'Planning…' : 'Plan my trip'}
+            </button>
+            {loading && (
+              <button type="button" className="cancel" onClick={() => controllerRef.current?.abort()}>Cancel</button>
+            )}
+          </div>
+        </form>
 
-      <div role="status">
-        {loading && <p className="loading">Searching flights, hotels and places. This can take about a minute.</p>}
-        {cancelled && <p className="loading">Planning cancelled. You can change your trip and try again.</p>}
+        {error && <p className="notice error" role="alert">{error}</p>}
+
+        {!useOptions && !plan && !loading && (
+          <section className="examples">
+            <p>Or try an example:</p>
+            {EXAMPLES.map((example) => (
+              <button key={example} type="button" onClick={() => setRequest(example)}>{example}</button>
+            ))}
+          </section>
+        )}
+
+        <div role="status">
+          {loading && <p className="loading">Searching flights, hotels and places. This usually takes about half a minute.</p>}
+          {cancelled && <p className="loading">Planning cancelled. You can change your trip and try again.</p>}
+        </div>
       </div>
-      {error && <p className="notice error" role="alert">{error}</p>}
+
+      {runId > 0 && <AgentScreen key={runId} steps={steps} status={status} />}
       {plan && <Plan plan={plan} />}
     </main>
   )

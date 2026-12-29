@@ -95,6 +95,37 @@ def pretty_json(data: Any) -> str:
     return json.dumps(data, indent=2, ensure_ascii=False)
 
 
+# Fields the LLM does not need when planning. Leaving them out makes calls faster and cheaper.
+_HIDDEN_FROM_LLM = {"search_url", "link", "source", "selection_score", "origin_airport", "destination_airport"}
+
+
+def compact_reports(worker_outputs: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
+    """Shorten worker reports before sending them to the LLM.
+
+    Args:
+        worker_outputs: Reports from the flight, hotel, and activity workers.
+
+    Returns:
+        The options without unneeded fields, plus the names of the recommended ones.
+    """
+    def name_of(option: Any) -> Any:
+        return (option.get("flight_id") or option.get("name")) if isinstance(option, dict) else option
+
+    compact = {}
+    for worker, report in worker_outputs.items():
+        chosen = report.get("recommendation")
+        compact[worker] = {
+            "options": [
+                {key: value for key, value in option.items() if key not in _HIDDEN_FROM_LLM}
+                for option in report.get("options") or []
+            ],
+            "recommended": [name_of(item) for item in chosen] if isinstance(chosen, list) else name_of(chosen),
+            "rationale": report.get("rationale"),
+            "warning": report.get("warning"),
+        }
+    return compact
+
+
 class LLMClient:
     """Small wrapper around OpenAI JSON-mode calls with optional LangSmith tracing."""
 

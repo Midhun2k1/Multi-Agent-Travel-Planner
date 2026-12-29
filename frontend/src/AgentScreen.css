@@ -1,0 +1,46 @@
+.screen {
+  display: flex; flex-direction: column; height: 460px; padding: 16px;
+  color: #d3f5df; background: #10211f; border: 6px solid #2b4543; border-radius: 18px;
+}
+
+.robot { display: flex; align-items: center; gap: 10px; min-height: 76px; }
+.robot .head {
+  position: relative; flex: none; display: flex; justify-content: center; gap: 10px;
+  width: 58px; height: 48px; padding-top: 14px; margin-top: 10px;
+  background: #ffd166; border-radius: 12px; animation: bob 1.2s ease-in-out infinite;
+}
+.robot .head::before { /* antenna */
+  content: ''; position: absolute; top: -10px; left: calc(50% - 2px); width: 4px; height: 10px; background: #ffd166;
+}
+.robot i { width: 8px; height: 10px; background: #10211f; border-radius: 50%; animation: blink 3s infinite; }
+.robot b {
+  position: absolute; bottom: 9px; width: 18px; height: 5px;
+  background: #10211f; border-radius: 3px; animation: chatter 0.5s infinite alternate;
+}
+.robot .prop { font-size: 1.6rem; animation: wiggle 0.9s ease-in-out infinite alternate; }
+.robot .bubble { margin: 0; padding: 8px 12px; font-size: 0.88rem; color: #17302f; background: #f1f6f6; border-radius: 12px; }
+
+.robot.is-done .head, .robot.is-cancelled .head, .robot.is-error .head { animation: none; }
+.robot.is-done b { height: 9px; border-radius: 0 0 12px 12px; animation: none; }
+.robot.is-cancelled b, .robot.is-error b { height: 8px; border-radius: 12px 12px 0 0; animation: none; }
+.robot.is-error .head { background: #ff9b85; transform: rotate(-12deg); }
+
+.log {
+  flex: 1; overflow-y: auto; margin-top: 14px; padding-top: 12px; border-top: 1px solid #2b4543;
+  font: 0.82rem/1.5 Consolas, 'Courier New', monospace;
+}
+.log p { margin: 0 0 4px; }
+.log .start { margin-top: 10px; }
+.log .start strong { color: #ffd166; }
+.log .trace { color: #9dbdb0; padding-left: 12px; }
+.log .result { color: #7ff0ab; }
+.log .warning { color: #ffb59f; }
+.cursor { display: inline-block; width: 8px; height: 15px; background: #7ff0ab; animation: cursor 1s steps(2) infinite; }
+.clock { margin: 8px 0 0; font: 0.82rem Consolas, 'Courier New', monospace; text-align: right; color: #9dbdb0; }
+
+@keyframes bob { 50% { transform: translateY(-4px); } }
+@keyframes blink { 0%, 92%, 100% { transform: none; } 96% { transform: scaleY(0.1); } }
+@keyframes chatter { to { width: 10px; } }
+@keyframes wiggle { from { transform: rotate(-10deg); } to { transform: rotate(12deg); } }
+@keyframes cursor { to { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .screen * { animation: none !important; } }

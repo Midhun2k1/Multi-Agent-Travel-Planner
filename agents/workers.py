@@ -89,7 +89,7 @@ class FlightWorker:
         if self.llm.demo_mode == "live":
             system_prompt = (
                 "You are a flight-search worker in a travel-planning agent team. "
-                "Return JSON with keys: worker, react_trace, options, recommendation, rationale. "
+                "Return JSON with keys: react_trace, recommendation, rationale. Keep every sentence short. "
                 "Be concise and choose one best option. Do not invent flights. "
                 "recommendation must be an object containing the flight_id of the chosen option."
                 + TRACE_RULE
@@ -107,6 +107,7 @@ class FlightWorker:
             # Keep fares and times exactly as searched: the LLM only picks an option.
             choice = report.get("recommendation")
             chosen_id = choice.get("flight_id") if isinstance(choice, dict) else choice
+            report["worker"] = "flight_search"
             report["options"] = options
             report["recommendation"] = next(
                 (option for option in options if option["flight_id"] == chosen_id), options[0]
@@ -176,7 +177,7 @@ class HotelWorker:
         if self.llm.demo_mode == "live":
             system_prompt = (
                 "You are a hotel-search worker in a travel-planning agent team. "
-                "Return JSON with keys: worker, react_trace, options, recommendation, rationale. "
+                "Return JSON with keys: react_trace, recommendation, rationale. Keep every sentence short. "
                 "Choose a hotel that respects budget and preferences. Do not invent hotels. "
                 "recommendation must be an object containing the exact name of the chosen hotel."
                 + TRACE_RULE
@@ -189,6 +190,7 @@ class HotelWorker:
             # Keep prices exactly as searched: the LLM only picks an option.
             choice = report.get("recommendation")
             chosen_name = choice.get("name") if isinstance(choice, dict) else choice
+            report["worker"] = "hotel_search"
             report["options"] = options
             report["recommendation"] = next(
                 (option for option in options if option["name"] == chosen_name), options[0]
@@ -260,7 +262,7 @@ class ActivityWorker:
         if self.llm.demo_mode == "live":
             system_prompt = (
                 "You are an activity-planning worker in a travel-planning agent team. "
-                "Return JSON with keys: worker, react_trace, options, recommendation, rationale. "
+                "Return JSON with keys: react_trace, recommendation, rationale. Keep every sentence short. "
                 "Recommend a balanced shortlist only from provided activities, "
                 "covering every preference and enough for the trip length. "
                 "recommendation must be a list of the exact names of the chosen activities."
@@ -277,6 +279,7 @@ class ActivityWorker:
                 choice.get("name") if isinstance(choice, dict) else choice
                 for choice in (choices if isinstance(choices, list) else [])
             ]
+            report["worker"] = "activity_planner"
             report["options"] = options
             report["recommendation"] = [o for o in options if o["name"] in chosen_names] or options
             report["data_source"] = data_source
