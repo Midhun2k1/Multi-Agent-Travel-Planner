@@ -4,7 +4,7 @@ Build a manager-worker travel-planning agent that delegates to flight, hotel, an
 
 ## Prerequisites
 
-- Python 3.10 or 3.11
+- Python 3.12 or newer
 - VS Code, JupyterLab, or Jupyter Notebook
 - OpenAI API key only if running `DEMO_MODE=live`
 - SerpApi key (free plan) for live travel data in `DEMO_MODE=live`
@@ -43,7 +43,7 @@ pip install -r requirements.txt
 ### Option B: conda
 
 ```bash
-conda create -n travel-planner-agent python=3.11
+conda create -n travel-planner-agent python=3.12
 conda activate travel-planner-agent
 pip install -r requirements.txt
 ```
