@@ -33,3 +33,5 @@ Thumbs.db
 *.log
 
 CHANGES.md
+HOW_TO_RUN.md
+notebook_sample.ipynb
